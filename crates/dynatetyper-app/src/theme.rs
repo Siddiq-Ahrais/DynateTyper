@@ -32,17 +32,17 @@ pub fn install(ctx: &egui::Context) {
     v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
     v.widgets.inactive.weak_bg_fill = CONTROL;
     v.widgets.inactive.bg_fill = CONTROL;
-    v.widgets.inactive.bg_stroke = Stroke::new(1., BORDER);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     v.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
     v.widgets.hovered.weak_bg_fill = CONTROL_HOVER;
     v.widgets.hovered.bg_fill = CONTROL_HOVER;
-    v.widgets.hovered.bg_stroke = Stroke::new(1., BORDER);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER);
     v.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
     v.widgets.active.weak_bg_fill = CONTROL_HOVER;
     v.widgets.active.bg_fill = CONTROL_HOVER;
-    v.widgets.active.bg_stroke = Stroke::new(1., BORDER);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, BORDER);
     v.widgets.active.corner_radius = egui::CornerRadius::same(4);
-    v.window_stroke = Stroke::new(1., BORDER);
+    v.window_stroke = Stroke::new(1.0_f32, BORDER);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8., 6.);
@@ -57,7 +57,7 @@ pub fn surface_frame() -> Frame {
         .fill(SURFACE)
         .inner_margin(egui::Margin::same(12))
         .corner_radius(6)
-        .stroke(Stroke::new(1., BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
 }
 
 pub fn section(ui: &mut Ui, heading: &str, body: impl FnOnce(&mut Ui)) {
@@ -67,7 +67,7 @@ pub fn section(ui: &mut Ui, heading: &str, body: impl FnOnce(&mut Ui)) {
         .fill(SURFACE)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .corner_radius(6)
-        .stroke(Stroke::new(1., BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             body(ui);
@@ -77,9 +77,13 @@ pub fn section(ui: &mut Ui, heading: &str, body: impl FnOnce(&mut Ui)) {
 
 pub fn tab_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let (fill, stroke, text_color) = if selected {
-        (ACCENT.gamma_multiply(0.22), Stroke::new(1., ACCENT), TEXT)
+        (
+            ACCENT.gamma_multiply(0.22),
+            Stroke::new(1.0_f32, ACCENT),
+            TEXT,
+        )
     } else {
-        (CONTROL, Stroke::new(1., BORDER), MUTED)
+        (CONTROL, Stroke::new(1.0_f32, BORDER), MUTED)
     };
     ui.add(
         Button::new(RichText::new(label).strong().color(text_color))
@@ -112,7 +116,7 @@ pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
     ui.add(
         Button::new(RichText::new(label).color(TEXT))
             .fill(CONTROL)
-            .stroke(Stroke::new(1., BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(6)
             .min_size(egui::vec2(0., 28.)),
     )

@@ -135,7 +135,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             let route = s.keyboard_route_text();
             egui::Frame::new()
                 .fill(CONTROL)
-                .stroke(Stroke::new(1., log_stroke))
+                .stroke(Stroke::new(1.0_f32, log_stroke))
                 .corner_radius(4)
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {

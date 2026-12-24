@@ -536,10 +536,8 @@ impl AppState {
         }
         if security {
             let enable = matches!(change, Change::EnableEncryption);
-            match store.set_encryption(&mut next, enable) {
-                Ok(msg) => pending_toast = Some((Level::Success, msg)),
-                Err(e) => return Err(e),
-            }
+            let msg = store.set_encryption(&mut next, enable)?;
+            pending_toast = Some((Level::Success, msg));
         } else {
             store.save(&next)?;
         }

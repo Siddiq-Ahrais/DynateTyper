@@ -4,7 +4,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     if let Some(reason) = s.read_only.clone() {
         egui::Frame::new()
             .fill(SURFACE)
-            .stroke(Stroke::new(1., WARNING))
+            .stroke(Stroke::new(1.0_f32, WARNING))
             .corner_radius(6)
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
