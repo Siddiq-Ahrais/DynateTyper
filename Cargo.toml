@@ -1,4 +1,4 @@
 [workspace]
-members = ["crates/dynatetyper-core"]
+members = ["crates/dynatetyper-core", "crates/dynatetyper-app"]
 exclude = ["src-tauri"]
 resolver = "2"
