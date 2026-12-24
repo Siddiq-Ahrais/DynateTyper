@@ -106,7 +106,7 @@ fn bottom_hotkey_button(ui: &mut Ui, s: &mut AppState, width: f32, stroke_color:
         enabled,
         egui::Button::new(RichText::new(label).color(TEXT))
             .fill(CONTROL)
-            .stroke(Stroke::new(1., stroke_color))
+            .stroke(Stroke::new(1.0_f32, stroke_color))
             .corner_radius(6)
             .min_size(egui::vec2(width, 34.)),
     );

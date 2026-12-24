@@ -218,7 +218,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
                 ui.set_max_width(380.);
                 egui::Frame::new()
                     .fill(SURFACE)
-                    .stroke(Stroke::new(1., color(t.level)))
+                    .stroke(Stroke::new(1.0_f32, color(t.level)))
                     .corner_radius(6)
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
