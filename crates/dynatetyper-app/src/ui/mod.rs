@@ -2,6 +2,7 @@ mod capture;
 mod entries;
 mod header;
 mod modals;
+mod mouse;
 mod read_only_banner;
 mod security;
 mod visual_keyboard;
@@ -56,15 +57,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
 fn badges(ui: &mut Ui, entry: &Entry) {
     match &entry.action {
         Action::Keyboard { keys } => key_badges(ui, keys),
-        Action::Mouse {
-            button,
-            clicks_per_trigger,
-            ..
-        } => badge(
-            ui,
-            &format!("Mouse · {button:?} ×{clicks_per_trigger}"),
-            GOLD,
-        ),
+        Action::Mouse { .. } => mouse::summary(ui, &entry.action),
     }
 }
 fn key_badges(ui: &mut Ui, keys: &[String]) {

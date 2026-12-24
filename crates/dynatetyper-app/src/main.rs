@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod logging;
+mod position_picker;
 #[cfg(windows)]
 mod single_instance;
 mod state;
 mod theme;
+#[cfg(windows)]
+mod tray;
 mod ui;
 use eframe::egui;
 use std::time::Instant;
@@ -35,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "DynateTyper",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, started, log_failed)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, started, log_failed)))),
     )?;
     Ok(())
 }

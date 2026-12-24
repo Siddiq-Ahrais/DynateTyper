@@ -1,6 +1,9 @@
 use crate::{
+    position_picker::{PickOutcome, Picker},
     state::{AppState, Command, Level},
-    theme, ui,
+    theme,
+    tray::{Event as TrayEvent, Tray},
+    ui,
 };
 use crossbeam_channel::{unbounded, Receiver};
 use dynatetyper_core::{
@@ -17,6 +20,9 @@ use eframe::egui;
 use std::{sync::Arc, time::Instant};
 
 pub struct App {
+    tray: Option<Tray>,
+    picker: Option<Picker>,
+    repaint: Repaint,
     state: AppState,
     store: ConfigStore<OsKeyStore>,
     listener: Option<GlobalKeyboardListener>,
@@ -27,14 +33,18 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, started: Instant, log_failed: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, started: Instant, log_failed: bool) -> Self {
+        let ctx = &cc.egui_ctx;
         theme::install(ctx);
         let mut state = AppState::default();
         let store = ConfigStore::new(default_config_path(), OsKeyStore);
         state.reload(&store);
         let (tx, events) = unbounded();
-        let ctx = ctx.clone();
-        let repaint: Repaint = Arc::new(move || ctx.request_repaint());
+        let repaint = crate::tray::repaint_callback(cc);
+        let tray = Tray::new(cc, repaint.clone())
+            .map_err(|_| tracing::warn!("Tray initialization failed"))
+            .ok();
+        state.tray_available = tray.is_some();
         let listener = GlobalKeyboardListener::start(tx.clone(), Some(repaint.clone())).ok();
         state.listener_failed = listener.is_none();
         if state.listener_failed {
@@ -44,12 +54,15 @@ impl App {
             state.notify(Level::Warning, "Log lokal tidak tersedia");
         }
         let runner = SystemInput::new()
-            .map(|input| Runner::new(Arc::new(input), tx, Some(repaint)))
+            .map(|input| Runner::new(Arc::new(input), tx, Some(repaint.clone())))
             .ok();
         if runner.is_none() {
             tracing::error!("Input initialization failed");
         }
         Self {
+            tray,
+            picker: None,
+            repaint,
             state,
             store,
             listener,
@@ -60,11 +73,25 @@ impl App {
         }
     }
 
-    fn execute(&mut self) {
+    fn execute(&mut self, ctx: &egui::Context) {
         let Some(cmd) = self.state.pending.take() else {
             return;
         };
         match cmd {
+            Command::Hide => {
+                if self.state.tray_available && !self.state.capturing && self.picker.is_none() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+            }
+            Command::Pick(target) => {
+                if self.state.begin_pick(target) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    match Picker::start(self.repaint.clone()) {
+                        Ok(p) => self.picker = Some(p),
+                        Err(e) => self.picked(ctx, Err(e)),
+                    }
+                }
+            }
             Command::Start
                 if self.handle.is_none()
                     && self.state.editable()
@@ -109,11 +136,65 @@ impl App {
         }
     }
     fn sync_running(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_running(self.state.running);
+        }
         if let Some(l) = &self.listener {
             l.set_running(self.state.running);
         }
     }
+    fn restore(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+    fn picked(&mut self, ctx: &egui::Context, result: std::io::Result<PickOutcome>) {
+        self.picker.take();
+        Self::restore(ctx);
+        match result {
+            Ok(outcome) => self.state.finish_pick(outcome),
+            Err(_) => {
+                tracing::warn!("Position picker failed");
+                self.state.finish_pick(PickOutcome::Cancelled);
+                self.state.notify(
+                    Level::Error,
+                    "Pemilih posisi gagal. Masukkan X dan Y secara manual.",
+                );
+            }
+        }
+    }
+    fn native_events(&mut self, ctx: &egui::Context) {
+        while let Some(event) = self.tray.as_ref().and_then(|t| t.events.try_recv().ok()) {
+            match event {
+                TrayEvent::Show | TrayEvent::Lost => {
+                    if matches!(event, TrayEvent::Lost) {
+                        tracing::warn!("Tray icon lost");
+                        self.state.tray_available = false;
+                        self.tray.take();
+                    }
+                    if self.picker.is_some() {
+                        self.picked(ctx, Ok(PickOutcome::Cancelled));
+                    } else {
+                        Self::restore(ctx);
+                    }
+                }
+                TrayEvent::Run | TrayEvent::Stop => {
+                    self.state.event(if matches!(event, TrayEvent::Stop) {
+                        CoreEvent::ShortcutStop
+                    } else {
+                        CoreEvent::ShortcutRun
+                    });
+                    self.execute(ctx);
+                }
+                TrayEvent::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+        if let Some(result) = self.picker.as_ref().and_then(|p| p.result.try_recv().ok()) {
+            self.picked(ctx, result);
+        }
+    }
     fn shutdown(&mut self) {
+        self.picker.take();
         if let Some(mut handle) = self.handle.take() {
             handle.stop();
         }
@@ -122,6 +203,7 @@ impl App {
                 tracing::warn!("Failed to stop keyboard listener");
             }
         }
+        self.tray.take();
     }
 }
 impl eframe::App for App {
@@ -151,9 +233,10 @@ impl eframe::App for App {
                 self.handle.take();
             }
             self.state.event(e);
-            self.execute();
+            self.execute(ctx);
             self.sync_running();
         }
+        self.native_events(ctx);
         let capturing = self.state.capturing;
         ui::show(ctx, &mut self.state);
         if let Some(listener) = &self.listener {
@@ -167,7 +250,7 @@ impl eframe::App for App {
             }
         }
         if self.state.pending.is_some() {
-            self.execute();
+            self.execute(ctx);
             ctx.request_repaint();
         }
         if let Some(start) = self.first_paint {

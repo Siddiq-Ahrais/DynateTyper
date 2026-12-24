@@ -21,12 +21,23 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             1,
             BG,
         );
-        ui.allocate_ui_with_layout(egui::vec2(219., 42.), Layout::top_down(Align::Min), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(195., 42.), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             ui.label(RichText::new("DynateTyper").size(23.).strong());
             ui.colored_label(MUTED, "Keyboard & Mouse Automation");
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    s.tray_available && !s.capturing && s.picking.is_none(),
+                    egui::Button::new("Tray"),
+                )
+                .on_hover_text("Sembunyikan ke system tray")
+                .on_disabled_hover_text("Tray tidak tersedia saat ini")
+                .clicked()
+            {
+                s.pending = Some(Command::Hide);
+            }
             ui.add_enabled_ui(s.editable() && !s.capturing, |ui| {
                 if ui
                     .add_enabled(
@@ -47,7 +58,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 }
                 let mut selected = s.config.active_profile.clone();
                 egui::ComboBox::from_id_salt("profile")
-                    .width(158.)
+                    .width(140.)
                     .truncate()
                     .selected_text(&selected)
                     .show_ui(ui, |ui| {

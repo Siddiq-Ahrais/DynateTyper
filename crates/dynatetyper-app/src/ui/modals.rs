@@ -56,7 +56,16 @@ fn dialog(ui: &mut Ui, s: &mut AppState) -> bool {
     }
     match &mut s.dialog {
         Some(Dialog::Edit(e)) => {
-            ui.horizontal_wrapped(|ui| badges(ui, e));
+            if matches!(e.action, Action::Mouse { .. }) {
+                mouse::editor(
+                    ui,
+                    e,
+                    crate::position_picker::PickTarget::EditDialog,
+                    &mut s.pending,
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| badges(ui, e));
+            }
             conflict(ui, e);
             ui.add_enabled_ui(!s.capturing, |ui| fields(ui, e));
             ui.horizontal(|ui| {
@@ -110,10 +119,16 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         let was_capturing = s.capturing;
         let response = egui::Modal::new(egui::Id::new("dialog"))
             .frame(card())
-            .show(ctx, |ui| dialog(ui, s));
-        if response.inner
-            || response.backdrop_response.clicked()
-            || (!was_capturing && response.should_close())
+            .show(ctx, |ui| {
+                if s.picking.is_some() {
+                    ui.disable();
+                }
+                dialog(ui, s)
+            });
+        if s.picking.is_none()
+            && (response.inner
+                || response.backdrop_response.clicked()
+                || (!was_capturing && response.should_close()))
         {
             s.pending = None;
             s.cancel_dialog();

@@ -2,7 +2,7 @@ use std::{io, ptr::null};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
     System::Threading::CreateMutexW,
-    UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE},
+    UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW},
 };
 pub struct Instance(HANDLE);
 impl Instance {
@@ -22,6 +22,7 @@ impl Instance {
             if exists {
                 let window = FindWindowW(null(), windows_sys::w!("DynateTyper"));
                 if !window.is_null() {
+                    ShowWindow(window, SW_SHOW);
                     ShowWindow(window, SW_RESTORE);
                     SetForegroundWindow(window);
                 }

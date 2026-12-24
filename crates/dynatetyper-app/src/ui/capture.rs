@@ -39,7 +39,18 @@ pub fn controls(ui: &mut Ui, s: &mut AppState, edit: bool) {
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     card().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        title(ui, "Capture Key");
+        let unlocked = s.editable() && s.dialog.is_none();
+        ui.horizontal(|ui| {
+            title(ui, "Tambah Aksi");
+            ui.add_enabled_ui(unlocked && !s.capturing, |ui| {
+                ui.selectable_value(&mut s.mode, Mode::Keyboard, "Keyboard");
+                ui.selectable_value(&mut s.mode, Mode::Mouse, "Mouse");
+            });
+        });
+        if s.mode == Mode::Mouse {
+            ui.add_enabled_ui(unlocked, |ui| mouse::add(ui, s));
+            return;
+        }
         ui.colored_label(
             MUTED,
             "Tekan tombol fisik atau klik keyboard visual. Maksimal 3 modifier dan 1 tombol biasa.",

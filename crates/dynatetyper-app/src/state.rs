@@ -1,3 +1,4 @@
+use crate::position_picker::{PickOutcome, PickTarget};
 use dynatetyper_core::{
     config::{ConfigLoadError, ConfigStore},
     conflict::ConflictDetector,
@@ -48,14 +49,47 @@ pub enum Change {
     Confirm(Confirm),
 }
 pub enum Command {
+    Pick(PickTarget),
+    Hide,
     Start,
     Stop,
     Reload,
     Change(Change),
 }
 
+#[derive(Default, PartialEq, Clone, Copy)]
+pub enum Mode {
+    #[default]
+    Keyboard,
+    Mouse,
+}
+
+pub struct MouseDraft(pub Entry);
+impl Default for MouseDraft {
+    fn default() -> Self {
+        Self(Entry {
+            id: uuid::Uuid::new_v4().to_string(),
+            enabled: true,
+            interval_ms: 100,
+            duration_ms: 0,
+            max_executions: 0,
+            action: Action::Mouse {
+                button: MouseButton::Left,
+                clicks_per_trigger: 1,
+                position_mode: PositionMode::Current,
+                x: 0,
+                y: 0,
+            },
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
+    pub mode: Mode,
+    pub mouse: MouseDraft,
+    pub picking: Option<PickTarget>,
+    pub tray_available: bool,
     pub config: AppConfig,
     pub read_only: Option<String>,
     pub running: bool,
@@ -73,7 +107,57 @@ pub struct AppState {
 }
 impl AppState {
     pub fn editable(&self) -> bool {
-        self.read_only.is_none() && !self.running
+        self.read_only.is_none() && !self.running && self.picking.is_none()
+    }
+    fn pick_entry(&mut self, target: PickTarget) -> Option<&mut Entry> {
+        match (target, &mut self.dialog) {
+            (PickTarget::NewMouseDraft, None) if self.mode == Mode::Mouse => {
+                Some(&mut self.mouse.0)
+            }
+            (PickTarget::EditDialog, Some(Dialog::Edit(e))) => Some(e),
+            _ => None,
+        }
+    }
+    pub fn begin_pick(&mut self, target: PickTarget) -> bool {
+        if !self.editable()
+            || self.capturing
+            || !self
+                .pick_entry(target)
+                .is_some_and(|e| matches!(e.action, Action::Mouse { .. }))
+        {
+            return false;
+        }
+        self.picking = Some(target);
+        true
+    }
+    pub fn finish_pick(&mut self, outcome: PickOutcome) {
+        let Some(target) = self.picking.take() else {
+            return;
+        };
+        match outcome {
+            PickOutcome::Cancelled => self.notify(Level::Info, "Pemilihan posisi dibatalkan"),
+            PickOutcome::Picked(pt) => {
+                if let Some(Entry {
+                    action:
+                        Action::Mouse {
+                            position_mode,
+                            x,
+                            y,
+                            ..
+                        },
+                    ..
+                }) = self.pick_entry(target)
+                {
+                    *position_mode = PositionMode::Fixed;
+                    *x = pt.x;
+                    *y = pt.y;
+                    self.notify(
+                        Level::Success,
+                        format!("Posisi dipilih ({}, {})", pt.x, pt.y),
+                    );
+                }
+            }
+        }
     }
     pub fn entries(&self) -> &[Entry] {
         self.config
@@ -88,7 +172,7 @@ impl AppState {
         });
     }
     pub fn reload<K: KeyStore>(&mut self, store: &ConfigStore<K>) {
-        if self.running {
+        if self.running || self.picking.is_some() {
             return;
         }
         match store.load() {
@@ -148,8 +232,8 @@ impl AppState {
         store: &ConfigStore<K>,
         change: Change,
     ) -> Result<(), String> {
-        if self.running {
-            return Err("Hentikan eksekusi terlebih dahulu".into());
+        if self.running || self.picking.is_some() {
+            return Err("Config terkunci".into());
         }
         if let Change::Confirm(c) = &change {
             if !matches!(&self.dialog,Some(Dialog::Confirm(open)) if open==c) {
@@ -161,6 +245,7 @@ impl AppState {
             *self = Self {
                 config,
                 listener_failed: self.listener_failed,
+                tray_available: self.tray_available,
                 ..Self::default()
             };
             self.notify(
@@ -174,6 +259,16 @@ impl AppState {
         }
         let mut next = self.config.clone();
         let mut clear_draft = false;
+        let reset_mouse = matches!(
+            &change,
+            Change::Create(_)
+                | Change::Switch(_)
+                | Change::Confirm(Confirm::DeleteProfile)
+                | Change::Add(Entry {
+                    action: Action::Mouse { .. },
+                    ..
+                })
+        );
         let mut security = false;
         match change {
             Change::Create(name) => {
@@ -189,8 +284,8 @@ impl AppState {
                 clear_draft = true;
             }
             Change::Add(e) => {
+                clear_draft = matches!(e.action, Action::Keyboard { .. });
                 Profiles::add_entry(&mut next, e)?;
-                clear_draft = true;
             }
             Change::Edit(e) => Profiles::edit_entry(&mut next, e)?,
             Change::Toggle(id) => {
@@ -219,6 +314,9 @@ impl AppState {
             store.save(&next)?;
         }
         self.config = next;
+        if reset_mouse {
+            self.mouse = MouseDraft::default();
+        }
         if clear_draft {
             self.draft = None;
         }
@@ -559,13 +657,159 @@ mod tests {
         assert!(!f.store.path().exists());
     }
     #[test]
+    fn add_edit_and_persist_mouse() {
+        let mut f = fixture();
+        let s = &mut f.state;
+        s.mode = Mode::Mouse;
+        for (index, button) in [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+            .into_iter()
+            .enumerate()
+        {
+            let mut entry = s.mouse.0.clone();
+            assert_eq!(
+                (entry.interval_ms, entry.duration_ms, entry.max_executions),
+                (100, 0, 0)
+            );
+            assert!(matches!(
+                entry.action,
+                Action::Mouse {
+                    button: MouseButton::Left,
+                    position_mode: PositionMode::Current,
+                    clicks_per_trigger: 1,
+                    ..
+                }
+            ));
+            entry.action = Action::Mouse {
+                button,
+                clicks_per_trigger: 1,
+                position_mode: PositionMode::Current,
+                x: 0,
+                y: 0,
+            };
+            s.apply(&f.store, Change::Add(entry.clone())).unwrap();
+            assert_eq!(s.entries()[index], entry);
+            assert_ne!(s.mouse.0.id, entry.id);
+            entry.action = Action::Mouse {
+                button,
+                clicks_per_trigger: 2,
+                position_mode: PositionMode::Fixed,
+                x: -420,
+                y: 310,
+            };
+            entry.duration_ms = 3200;
+            entry.max_executions = 23;
+            s.apply(&f.store, Change::Edit(entry.clone())).unwrap();
+            assert_eq!(s.entries()[index], entry);
+        }
+        assert_eq!(f.store.load().unwrap().config, s.config);
+    }
+    #[test]
+    fn picker_targets_and_cancellation() {
+        let mut f = fixture();
+        let s = &mut f.state;
+        s.mode = Mode::Mouse;
+        let point = Point { x: -420, y: 310 };
+        let expected = Action::Mouse {
+            button: MouseButton::Left,
+            clicks_per_trigger: 1,
+            position_mode: PositionMode::Fixed,
+            x: -420,
+            y: 310,
+        };
+        assert!(s.begin_pick(PickTarget::NewMouseDraft));
+        assert!(!s.begin_pick(PickTarget::NewMouseDraft));
+        assert!(!s.editable());
+        s.event(ShortcutRun);
+        assert!(s.pending.is_none());
+        assert!(s.apply(&f.store, Change::Add(s.mouse.0.clone())).is_err());
+        s.finish_pick(PickOutcome::Picked(point));
+        assert_eq!(s.mouse.0.action, expected);
+        assert!(s.begin_pick(PickTarget::NewMouseDraft));
+        s.finish_pick(PickOutcome::Cancelled);
+        assert_eq!(s.mouse.0.action, expected);
+        assert_eq!(
+            s.toast.as_ref().unwrap().text,
+            "Pemilihan posisi dibatalkan"
+        );
+        let edit = MouseDraft::default().0;
+        s.dialog = Some(Dialog::Edit(edit.clone()));
+        assert!(!s.begin_pick(PickTarget::NewMouseDraft));
+        assert!(s.begin_pick(PickTarget::EditDialog));
+        s.finish_pick(PickOutcome::Cancelled);
+        assert_eq!(s.dialog, Some(Dialog::Edit(edit)));
+        assert!(s.begin_pick(PickTarget::EditDialog));
+        s.finish_pick(PickOutcome::Picked(point));
+        assert!(matches!(&s.dialog,Some(Dialog::Edit(e)) if e.action==expected));
+        assert!(s.editable() && !f.store.path().exists());
+    }
+    #[test]
+    fn picker_requires_unlocked_mouse_editor() {
+        let mut s = fixture().state;
+        let target = PickTarget::NewMouseDraft;
+        assert!(!s.begin_pick(target));
+        s.mode = Mode::Mouse;
+        s.event(RunStarted);
+        assert!(!s.begin_pick(target));
+        s.event(RunStopped);
+        s.read_only = Some("offline".into());
+        assert!(!s.begin_pick(target));
+        s.read_only = None;
+        s.begin_capture();
+        assert!(!s.begin_pick(target));
+        s.cancel_capture();
+        assert!(s.begin_pick(target));
+        s.begin_capture();
+        assert!(!s.capturing);
+    }
+    #[test]
+    fn shortcut_stop_interrupts_keyboard_and_mouse() {
+        use dynatetyper_core::input::InputCall;
+        let mut f = fixture();
+        let s = &mut f.state;
+        s.special_esc();
+        let mut key = s.draft.take().unwrap();
+        key.interval_ms = 10000;
+        let mut mouse = s.mouse.0.clone();
+        mouse.interval_ms = 10000;
+        s.apply(&f.store, Change::Add(key)).unwrap();
+        s.apply(&f.store, Change::Add(mouse)).unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut handle = Runner::new(f.input.clone(), tx, None)
+            .start(s.entries())
+            .unwrap();
+        s.event(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(s.running);
+        let start = Instant::now();
+        while f.input.calls().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        s.event(ShortcutStop);
+        assert!(matches!(s.pending.take(), Some(Command::Stop)));
+        handle.stop();
+        for event in rx.try_iter() {
+            s.event(event);
+        }
+        assert!(!s.running && !handle.is_running());
+        assert_eq!(s.finished_entries.len(), 2);
+        let calls = f.input.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls
+            .iter()
+            .any(|(_, a)| matches!(a, InputCall::KeyCombo(_))));
+        assert!(calls
+            .iter()
+            .any(|(_, a)| matches!(a, InputCall::MouseClick(MouseButton::Left, None, 1))));
+    }
+    #[test]
     fn headless_layout_and_idle_repaint() {
         use eframe::egui;
-        let mut f = fixture();
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let s = &mut f.state;
         for size in [[720., 560.], [860., 700.]] {
+            // Isolate viewport animations and scroll memory between independent layouts.
+            let mut f = fixture();
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let s = &mut f.state;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
             let frame = |s: &mut AppState| {
                 ctx.run(
@@ -631,6 +875,62 @@ mod tests {
             s.read_only = Some("Config terkunci".into());
             frame(s);
             s.read_only = None;
+            s.mode = Mode::Mouse;
+            s.tray_available = true;
+            s.mouse.0.action = Action::Mouse {
+                button: MouseButton::Middle,
+                clicks_per_trigger: 2,
+                position_mode: PositionMode::Fixed,
+                x: -420,
+                y: 310,
+            };
+            for edit in [false, true] {
+                if edit {
+                    s.dialog = Some(Dialog::Edit(s.mouse.0.clone()));
+                }
+                for _ in 0..8 {
+                    frame(s);
+                }
+                let out = frame(s);
+                assert_eq!(
+                    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+                    Duration::MAX
+                );
+                let mut labels = Vec::new();
+                for shape in &out.shapes {
+                    if let egui::Shape::Text(t) = &shape.shape {
+                        let text = t.galley.text();
+                        labels.push(text);
+                        assert!(
+                            t.pos.x >= 0. && t.pos.x + t.galley.size().x <= size[0] + 1.,
+                            "{text} overflows at {:?}",
+                            t.pos
+                        );
+                        if matches!(text, "Simpan" | "Tambah Aksi Mouse" | "Ambil Posisi") {
+                            assert!(
+                                t.pos.y >= 0. && t.pos.y + t.galley.size().y <= size[1],
+                                "{text} out of view at {:?}",
+                                t.pos
+                            );
+                        }
+                    }
+                }
+                for label in [
+                    "Mouse",
+                    "Kiri",
+                    "Tengah",
+                    "Kanan",
+                    "Double Click (2x)",
+                    "Ambil Posisi",
+                    if edit { "Simpan" } else { "Tambah Aksi Mouse" },
+                ] {
+                    assert!(labels.contains(&label), "Missing {label}: {labels:?}");
+                }
+                assert_eq!(
+                    labels.iter().filter(|&&l| l == "Ambil Posisi").count(),
+                    if edit { 2 } else { 1 }
+                );
+            }
         }
     }
 }
