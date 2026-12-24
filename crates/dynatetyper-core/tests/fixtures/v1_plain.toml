@@ -1,0 +1,26 @@
+active_profile = "Work"
+encrypt_config = false
+
+[[profiles]]
+name = "Default"
+
+[[profiles.entries]]
+id = "a"
+keys = ["A"]
+interval_ms = 500
+duration_ms = 0
+
+[[profiles]]
+name = "Work"
+
+[[profiles.entries]]
+id = "b"
+keys = ["Ctrl", "Shift", "F5"]
+interval_ms = 100
+duration_ms = 2500
+
+[[profiles.entries]]
+id = "c"
+keys = ["NumEnter"]
+interval_ms = 200
+duration_ms = 4000

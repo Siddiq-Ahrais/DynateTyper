@@ -1,0 +1,37 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --release -p dynatetyper
+      - name: Calculate SHA-256
+        shell: pwsh
+        run: |
+          $binary = 'target/release/dynatetyper.exe'
+          $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$binary.sha256" -Value "$hash  dynatetyper.exe" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DynateTyper-windows-x64
+          if-no-files-found: error
+          path: |
+            target/release/dynatetyper.exe
+            target/release/dynatetyper.exe.sha256
