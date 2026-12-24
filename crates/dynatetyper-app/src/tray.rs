@@ -50,6 +50,7 @@ struct State {
     tx: Sender<Event>,
     repaint: Repaint,
     running: Cell<bool>,
+    hotkey: RefCell<String>,
     restart: u32,
     icon: NOTIFYICONDATAW,
 }
@@ -96,6 +97,7 @@ impl Tray {
                 tx,
                 repaint,
                 running: Cell::new(false),
+                hotkey: RefCell::new(dynatetyper_core::DEFAULT_TOGGLE_HOTKEY.to_string()),
                 restart,
                 icon,
             });
@@ -109,6 +111,9 @@ impl Tray {
     }
     pub fn set_running(&self, running: bool) {
         self.state.running.set(running);
+    }
+    pub fn set_hotkey(&self, hotkey: &str) {
+        *self.state.hotkey.borrow_mut() = hotkey.to_string();
     }
 }
 impl Drop for Tray {
@@ -138,7 +143,10 @@ unsafe extern "system" fn callback(
         let event = if msg == CALLBACK && w == ID {
             match l as u32 {
                 WM_LBUTTONUP => Some(Event::Show),
-                WM_RBUTTONUP => menu(hwnd, state.running.get()),
+                WM_RBUTTONUP => {
+                    let hotkey = state.hotkey.borrow().clone();
+                    menu(hwnd, state.running.get(), &hotkey)
+                }
                 _ => None,
             }
         } else if msg != 0 && msg == state.restart {
@@ -177,27 +185,23 @@ unsafe extern "system" fn callback(
     }
 }
 
-fn menu(hwnd: HWND, running: bool) -> Option<Event> {
+fn menu(hwnd: HWND, running: bool, hotkey: &str) -> Option<Event> {
     // SAFETY: the popup is owned by this callback. TPM_RETURNCMD avoids WM_COMMAND collisions.
     unsafe {
         let popup = CreatePopupMenu();
         if popup.is_null() {
             return None;
         }
-        let toggle = if running {
-            windows_sys::w!("Stop [F7]")
+        let toggle_label = if running {
+            format!("Stop ({hotkey})")
         } else {
-            windows_sys::w!("Run [F6]")
+            format!("Start ({hotkey})")
         };
-        AppendMenuW(
-            popup,
-            MF_STRING,
-            1,
-            windows_sys::w!("Tampilkan DynateTyper"),
-        );
-        AppendMenuW(popup, MF_STRING, 2, toggle);
+        let toggle_wide: Vec<u16> = toggle_label.encode_utf16().chain([0]).collect();
+        AppendMenuW(popup, MF_STRING, 1, windows_sys::w!("Show DynateTyper"));
+        AppendMenuW(popup, MF_STRING, 2, toggle_wide.as_ptr());
         AppendMenuW(popup, MF_SEPARATOR, 0, null());
-        AppendMenuW(popup, MF_STRING, 3, windows_sys::w!("Keluar"));
+        AppendMenuW(popup, MF_STRING, 3, windows_sys::w!("Exit"));
         let mut pt = POINT::default();
         GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd);

@@ -9,6 +9,8 @@ mod theme;
 #[cfg(windows)]
 mod tray;
 mod ui;
+#[cfg(windows)]
+mod window_input;
 use eframe::egui;
 use std::time::Instant;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,8 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("DynateTyper")
-            .with_inner_size([860., 700.])
-            .with_min_inner_size([720., 560.])
+            .with_inner_size([450., 640.])
+            .with_min_inner_size([410., 520.])
             .with_icon(icon),
         ..Default::default()
     };

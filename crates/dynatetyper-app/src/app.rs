@@ -1,9 +1,10 @@
 use crate::{
     position_picker::{PickOutcome, Picker},
-    state::{AppState, Command, Level},
+    state::{AppState, Change, Command, Level},
     theme,
     tray::{Event as TrayEvent, Tray},
     ui,
+    window_input::WindowInput,
 };
 use crossbeam_channel::{unbounded, Receiver};
 use dynatetyper_core::{
@@ -21,11 +22,12 @@ use std::{sync::Arc, time::Instant};
 
 pub struct App {
     tray: Option<Tray>,
+    window_input: Option<WindowInput>,
     picker: Option<Picker>,
     repaint: Repaint,
     state: AppState,
     store: ConfigStore<OsKeyStore>,
-    listener: Option<GlobalKeyboardListener>,
+    listener: GlobalKeyboardListener,
     runner: Option<Runner>,
     handle: Option<RunnerHandle>,
     events: Receiver<CoreEvent>,
@@ -45,13 +47,32 @@ impl App {
             .map_err(|_| tracing::warn!("Tray initialization failed"))
             .ok();
         state.tray_available = tray.is_some();
-        let listener = GlobalKeyboardListener::start(tx.clone(), Some(repaint.clone())).ok();
-        state.listener_failed = listener.is_none();
-        if state.listener_failed {
-            tracing::error!("Keyboard listener unavailable");
+        if let Some(t) = &tray {
+            t.set_hotkey(&state.config.toggle_hotkey);
         }
+        let (listener, listener_failed) =
+            match GlobalKeyboardListener::start(tx.clone(), Some(repaint.clone())) {
+                Ok(listener) => {
+                    tracing::info!("Keyboard listener started (WH_KEYBOARD_LL active)");
+                    (listener, false)
+                }
+                Err(err) => {
+                    tracing::error!(
+                        "Keyboard listener unavailable ({err}); using focused-window fallback"
+                    );
+                    (
+                        GlobalKeyboardListener::start_fallback(tx.clone(), Some(repaint.clone())),
+                        true,
+                    )
+                }
+            };
+        state.listener_failed = listener_failed;
+        let _ = listener.set_toggle_hotkey(&state.config.toggle_hotkey);
+        let window_input = WindowInput::install(cc, listener.window_bridge())
+            .map_err(|err| tracing::warn!("Window keyboard fallback unavailable ({err})"))
+            .ok();
         if log_failed {
-            state.notify(Level::Warning, "Log lokal tidak tersedia");
+            state.notify(Level::Warning, "Local log unavailable");
         }
         let runner = SystemInput::new()
             .map(|input| Runner::new(Arc::new(input), tx, Some(repaint.clone())))
@@ -61,6 +82,7 @@ impl App {
         }
         Self {
             tray,
+            window_input,
             picker: None,
             repaint,
             state,
@@ -73,13 +95,26 @@ impl App {
         }
     }
 
+    fn sync_hotkey(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_hotkey(&self.state.config.toggle_hotkey);
+        }
+        let _ = self
+            .listener
+            .set_toggle_hotkey(&self.state.config.toggle_hotkey);
+    }
+
     fn execute(&mut self, ctx: &egui::Context) {
         let Some(cmd) = self.state.pending.take() else {
             return;
         };
         match cmd {
             Command::Hide => {
-                if self.state.tray_available && !self.state.capturing && self.picker.is_none() {
+                if self.state.tray_available
+                    && !self.state.capturing
+                    && !self.state.rebinding_hotkey
+                    && self.picker.is_none()
+                {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
             }
@@ -92,18 +127,39 @@ impl App {
                     }
                 }
             }
+            Command::RecordManualKey(key) => {
+                if self.state.capturing {
+                    if let Some(event) = self.listener.record_manual_step(vec![key]) {
+                        self.state.event(event);
+                    }
+                }
+            }
             Command::Start
                 if self.handle.is_none()
                     && self.state.editable()
                     && !self.state.capturing
+                    && !self.state.rebinding_hotkey
                     && self.state.dialog.is_none() =>
             {
+                if self.runner.is_none() {
+                    self.state.notify(Level::Error, "Windows input unavailable");
+                    return;
+                }
+                if let Err(e) = self.state.apply(&self.store, Change::SaveActive) {
+                    self.state.notify(Level::Error, e);
+                }
+                let entry = match self.state.active_run_entry() {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        self.state.notify(Level::Warning, e);
+                        return;
+                    }
+                };
                 let Some(runner) = &self.runner else {
-                    self.state
-                        .notify(Level::Error, "Input Windows tidak tersedia");
+                    self.state.notify(Level::Error, "Windows input unavailable");
                     return;
                 };
-                match runner.start(self.state.entries()) {
+                match runner.start(&[entry]) {
                     Ok(handle) => {
                         self.handle = Some(handle);
                         self.state.event(CoreEvent::RunStarted);
@@ -121,16 +177,18 @@ impl App {
             Command::Reload => {
                 self.state.reload(&self.store);
                 if self.state.read_only.is_none() {
-                    self.state.notify(Level::Success, "Config berhasil dimuat");
+                    self.state.notify(Level::Success, "Config loaded");
                 } else {
-                    self.state
-                        .notify(Level::Warning, "Config masih belum dapat dibaca");
+                    self.state.notify(Level::Warning, "Config still unreadable");
                 }
+                self.sync_hotkey();
             }
             Command::Change(c) => {
                 if let Err(e) = self.state.apply(&self.store, c) {
                     tracing::warn!("Config change rejected or save failed");
                     self.state.notify(Level::Error, e);
+                } else {
+                    self.sync_hotkey();
                 }
             }
         }
@@ -139,9 +197,7 @@ impl App {
         if let Some(tray) = &self.tray {
             tray.set_running(self.state.running);
         }
-        if let Some(l) = &self.listener {
-            l.set_running(self.state.running);
-        }
+        self.listener.set_running(self.state.running);
     }
     fn restore(ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -158,7 +214,7 @@ impl App {
                 self.state.finish_pick(PickOutcome::Cancelled);
                 self.state.notify(
                     Level::Error,
-                    "Pemilih posisi gagal. Masukkan X dan Y secara manual.",
+                    "Position picker failed. Enter X and Y manually.",
                 );
             }
         }
@@ -194,21 +250,20 @@ impl App {
         }
     }
     fn shutdown(&mut self) {
+        self.window_input.take();
         self.picker.take();
         if let Some(mut handle) = self.handle.take() {
             handle.stop();
         }
-        if let Some(mut l) = self.listener.take() {
-            if l.stop().is_err() {
-                tracing::warn!("Failed to stop keyboard listener");
-            }
+        if self.listener.stop().is_err() {
+            tracing::warn!("Failed to stop keyboard listener");
         }
         self.tray.take();
     }
 }
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-        if self.state.capturing && !self.state.listener_failed {
+        if self.state.capturing || self.state.rebinding_hotkey {
             input.events.retain(|e| {
                 !matches!(
                     e,
@@ -222,15 +277,24 @@ impl eframe::App for App {
         }
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.state.capturing && !ctx.input(|i| i.focused) {
-            self.state.cancel_capture();
-            if let Some(l) = &self.listener {
-                l.cancel_capture();
-            }
+        let lost_focus = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(false)))
+        });
+        if self.state.rebinding_hotkey && lost_focus {
+            self.state.cancel_hotkey_rebind();
+            self.listener.cancel_hotkey_rebind();
         }
         while let Ok(e) = self.events.try_recv() {
             if matches!(e, CoreEvent::RunFinished | CoreEvent::RunStopped) {
                 self.handle.take();
+            }
+            if matches!(e, CoreEvent::CaptureCancelled) && self.state.capturing {
+                let (ll, fb) = self.listener.capture_event_counts();
+                tracing::info!(
+                    "Sequence capture cancelled via Esc (ll_events={ll}, fallback_events={fb})"
+                );
             }
             self.state.event(e);
             self.execute(ctx);
@@ -238,16 +302,39 @@ impl eframe::App for App {
         }
         self.native_events(ctx);
         let capturing = self.state.capturing;
+        let rebinding = self.state.rebinding_hotkey;
         ui::show(ctx, &mut self.state);
-        if let Some(listener) = &self.listener {
-            if !capturing && self.state.capturing {
-                if let Err(e) = listener.start_capture() {
-                    self.state.cancel_capture();
-                    self.state.notify(Level::Error, e);
-                }
-            } else if !self.state.capturing && listener.is_capturing() {
-                listener.cancel_capture();
+        if !capturing && self.state.capturing {
+            if let Err(e) = self.listener.start_sequence_capture() {
+                self.state.cancel_capture();
+                self.state.notify(Level::Error, e);
+            } else {
+                tracing::info!("Sequence capture started");
+                ctx.request_repaint();
             }
+        } else if capturing && !self.state.capturing {
+            let (ll, fb) = self.listener.capture_event_counts();
+            tracing::info!(
+                "Sequence capture ended (steps={}, ll_events={ll}, fallback_events={fb})",
+                self.state.keyboard_steps().len()
+            );
+            if self.listener.is_capturing() {
+                self.listener.cancel_capture();
+            }
+            ctx.request_repaint();
+        } else if !self.state.capturing && self.listener.is_capturing() {
+            self.listener.cancel_capture();
+        }
+        if !rebinding && self.state.rebinding_hotkey {
+            if let Err(e) = self.listener.start_hotkey_rebind() {
+                self.state.cancel_hotkey_rebind();
+                self.state.notify(Level::Error, e);
+            } else {
+                ctx.request_repaint();
+            }
+        } else if !self.state.rebinding_hotkey && self.listener.is_rebinding_hotkey() {
+            self.listener.cancel_hotkey_rebind();
+            ctx.request_repaint();
         }
         if self.state.pending.is_some() {
             self.execute(ctx);

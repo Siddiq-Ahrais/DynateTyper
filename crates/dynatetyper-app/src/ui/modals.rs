@@ -1,87 +1,150 @@
 use super::*;
+use eframe::egui::{Align, Layout};
+use std::time::Instant;
 
 fn confirmation(c: &Confirm, s: &AppState) -> (&'static str, String, &'static str) {
     match c {
         Confirm::DeleteProfile => (
-            "Hapus Profile",
+            "Delete Profile",
             format!(
-                "Semua aksi dalam profil “{}” akan ikut dihapus. Lanjutkan?",
+                "All actions in profile \"{}\" will be deleted. Continue?",
                 s.config.active_profile
             ),
-            "Hapus",
-        ),
-        Confirm::Delete(_) => (
-            "Hapus Aksi",
-            "Hapus aksi ini dari profil aktif?".into(),
-            "Hapus",
-        ),
-        Confirm::Clear => (
-            "Clear All",
-            "Semua aksi dalam profil aktif akan dihapus. Lanjutkan?".into(),
-            "Hapus Semua",
+            "Delete",
         ),
         Confirm::DisableEncryption => (
-            "Nonaktifkan Enkripsi?",
+            "Disable Encryption?",
             concat!(
-                "Config akan disimpan sebagai teks biasa. Siapa pun yang dapat mengakses file ",
-                "dapat membaca profil, kombinasi tombol, posisi klik, dan interval. ",
-                "Kunci akan dihapus dari Windows Credential Manager. ",
-                "Cadangan terenkripsi lama mungkin tidak dapat dibuka lagi."
+                "The config will be stored in plain text. Anyone with file access ",
+                "can read profiles, key combos, click positions, and intervals. ",
+                "The key will be removed from Windows Credential Manager. ",
+                "Old encrypted backups may no longer open."
             )
             .into(),
-            "Nonaktifkan",
+            "Disable",
         ),
         Confirm::Reset => (
-            "Arsipkan Config Lama & Mulai Baru",
+            "Archive Old Config and Start Fresh",
             concat!(
-                "File lama akan dipindahkan ke arsip di folder config. ",
-                "Aplikasi akan membuat profil Default kosong dengan enkripsi aktif."
+                "The old file will be moved to an archive in the config folder. ",
+                "The app will create a new empty Default profile with encryption on."
             )
             .into(),
-            "Arsipkan & Mulai Baru",
+            "Archive and Reset",
         ),
     }
 }
 
-fn dialog(ui: &mut Ui, s: &mut AppState) -> bool {
-    let mut cancel = false;
-    let edit = matches!(s.dialog, Some(Dialog::Edit(_)));
-    let width = (ui.ctx().content_rect().width() - 78.).min(740.);
-    ui.set_width(if edit { width } else { 420. });
-    if edit {
-        title(ui, "Edit Entry");
-        if matches!(&s.dialog,Some(Dialog::Edit(e)) if matches!(e.action,Action::Keyboard{..})) {
-            capture::controls(ui, s, true);
-        }
-    }
-    match &mut s.dialog {
-        Some(Dialog::Edit(e)) => {
-            if matches!(e.action, Action::Mouse { .. }) {
-                mouse::editor(
-                    ui,
-                    e,
-                    crate::position_picker::PickTarget::EditDialog,
-                    &mut s.pending,
-                );
-            } else {
-                ui.horizontal_wrapped(|ui| badges(ui, e));
-            }
-            conflict(ui, e);
-            ui.add_enabled_ui(!s.capturing, |ui| fields(ui, e));
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(!s.capturing, |ui| {
-                    if button(ui, "Simpan", BLUE).clicked() {
-                        s.pending = Some(Command::Change(Change::Edit(e.clone())));
+fn settings_dialog(ui: &mut Ui, s: &mut AppState) -> bool {
+    let mut close = false;
+    ui.label(RichText::new("Settings").strong().size(16.));
+    ui.add_space(6.);
+    section(ui, "Profile", |ui| {
+        ui.horizontal(|ui| {
+            let mut selected = s.config.active_profile.clone();
+            egui::ComboBox::from_id_salt("settings-profile")
+                .width(170.)
+                .truncate()
+                .selected_text(&selected)
+                .show_ui(ui, |ui| {
+                    for p in &s.config.profiles {
+                        ui.selectable_value(&mut selected, p.name.clone(), &p.name);
                     }
                 });
-                cancel = ui.button("Batal").clicked();
+            if selected != s.config.active_profile {
+                s.change(Change::Switch(selected));
+            }
+            if secondary_button(ui, "+")
+                .on_hover_text("New profile")
+                .clicked()
+            {
+                s.dialog = Some(Dialog::Create(String::new()));
+            }
+            let can_delete = s.config.profiles.len() > 1 && s.editable();
+            let delete_resp = ui
+                .add_enabled_ui(can_delete, |ui| secondary_button(ui, "Delete"))
+                .inner;
+            if delete_resp.clicked() {
+                s.confirm(Confirm::DeleteProfile);
+            }
+        });
+    });
+    section(ui, "Time Limit (Optional)", |ui| {
+        let mut save = false;
+        {
+            let entry = if s.mode == Mode::Mouse {
+                &mut s.mouse
+            } else {
+                &mut s.keyboard
+            };
+            let mut secs = entry.duration_ms / 1000;
+            ui.horizontal(|ui| {
+                ui.label("Stop after");
+                let resp = ui.add_sized(
+                    [100., 28.],
+                    egui::DragValue::new(&mut secs)
+                        .range(0..=3600u64)
+                        .update_while_editing(false),
+                );
+                ui.label("seconds");
+                if resp.changed() {
+                    entry.duration_ms = secs.saturating_mul(1000);
+                    save = true;
+                }
             });
         }
+        if save {
+            s.change(Change::SaveActive);
+        }
+    });
+    section(ui, "Security & Logs", |ui| {
+        let mut enabled = s.config.encrypt_config;
+        let resp = ui.add_enabled_ui(s.editable(), |ui| {
+            ui.checkbox(&mut enabled, "Encrypt saved config (AES-256-GCM)")
+        });
+        if resp.inner.changed() {
+            if enabled {
+                s.change(Change::EnableEncryption);
+            } else {
+                s.confirm(Confirm::DisableEncryption);
+            }
+        }
+        if secondary_button(ui, "Open Logs Folder").clicked()
+            && crate::logging::open_log_folder().is_err()
+        {
+            s.notify(Level::Error, "Could not open logs folder");
+        }
+        ui.colored_label(
+            MUTED,
+            RichText::new(
+                "Runs without admin rights; elevated windows may ignore simulated input.",
+            )
+            .size(11.),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if primary_button(ui, "Done").clicked() {
+                close = true;
+            }
+        });
+    });
+    close
+}
+
+fn dialog(ui: &mut Ui, s: &mut AppState) -> bool {
+    let mut cancel = false;
+    ui.set_width(360.);
+    if matches!(s.dialog, Some(Dialog::Settings)) {
+        return settings_dialog(ui, s);
+    }
+    match &mut s.dialog {
+        Some(Dialog::Settings) => unreachable!(),
         Some(Dialog::Create(name)) => {
-            title(ui, "Buat Profile");
+            ui.label(RichText::new("New Profile").strong().size(16.));
             let response = ui.add(
                 egui::TextEdit::singleline(name)
-                    .hint_text("Nama profile")
+                    .hint_text("Profile name")
                     .char_limit(50)
                     .desired_width(f32::INFINITY),
             );
@@ -90,23 +153,27 @@ fn dialog(ui: &mut Ui, s: &mut AppState) -> bool {
                 response.request_focus();
             }
             ui.horizontal(|ui| {
-                if button(ui, "Buat", BLUE).clicked() || enter {
+                if primary_button(ui, "Create").clicked() || enter {
                     s.pending = Some(Command::Change(Change::Create(name.clone())));
                 }
-                cancel = ui.button("Batal").clicked();
+                cancel = secondary_button(ui, "Cancel").clicked();
             });
         }
         Some(Dialog::Confirm(c)) => {
             let action = c.clone();
             let (heading, body, label) = confirmation(&action, s);
-            title(ui, heading);
+            ui.label(RichText::new(heading).strong().size(16.));
             ui.label(body);
             ui.horizontal(|ui| {
-                let fill = if action == Confirm::Reset { BLUE } else { RED };
-                if button(ui, label, fill).clicked() {
+                let clicked = if action == Confirm::Reset {
+                    primary_button(ui, label).clicked()
+                } else {
+                    danger_button(ui, label).clicked()
+                };
+                if clicked {
                     s.change(Change::Confirm(action));
                 }
-                cancel = ui.button("Batal").clicked();
+                cancel = secondary_button(ui, "Cancel").clicked();
             });
         }
         None => {}
@@ -118,7 +185,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
     if s.dialog.is_some() {
         let was_capturing = s.capturing;
         let response = egui::Modal::new(egui::Id::new("dialog"))
-            .frame(card())
+            .frame(surface_frame())
             .show(ctx, |ui| {
                 if s.picking.is_some() {
                     ui.disable();
@@ -130,7 +197,9 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
                 || response.backdrop_response.clicked()
                 || (!was_capturing && response.should_close()))
         {
-            s.pending = None;
+            if !matches!(s.dialog, Some(Dialog::Settings)) {
+                s.pending = None;
+            }
             s.cancel_dialog();
         }
     }
@@ -144,11 +213,14 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         egui::Area::new("toast".into())
             .interactable(false)
             .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::RIGHT_BOTTOM, [-18., -86.])
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-18., -64.])
             .show(ctx, |ui| {
-                ui.set_max_width(400.);
-                card()
-                    .stroke(egui::Stroke::new(1., color(t.level)))
+                ui.set_max_width(380.);
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1., color(t.level)))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.colored_label(color(t.level), &t.text);
                     });

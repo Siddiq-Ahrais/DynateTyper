@@ -2,7 +2,6 @@ use dynatetyper_core::Point;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickTarget {
     NewMouseDraft,
-    EditDialog,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickOutcome {
@@ -255,7 +254,7 @@ mod native {
                     pt.y + 22
                 };
                 let text = format!(
-                    "X: {}, Y: {} | Monitor {} — Klik Kiri pilih, Klik Kanan/Esc batal",
+                    "X: {}, Y: {} | Monitor {} — Left-click to pick, Right-click or Esc to cancel",
                     pt.x, pt.y, index
                 );
                 let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
