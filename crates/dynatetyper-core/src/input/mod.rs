@@ -20,6 +20,7 @@ fn simulation(e: impl ToString) -> InputError {
 
 pub trait InputSink: Send + Sync {
     fn key_combo(&self, keys: &[String]) -> Result<(), InputError>;
+    fn press_keys(&self, keys: &[String]) -> Result<(), InputError>;
     fn mouse_click(
         &self,
         button: MouseButton,
@@ -32,6 +33,7 @@ pub trait InputSink: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputCall {
     KeyCombo(Vec<String>),
+    PressKeys(Vec<String>),
     MouseClick(MouseButton, Option<Point>, u8),
     ReleaseKeys(Vec<String>),
 }
@@ -54,6 +56,10 @@ impl MockInput {
 impl InputSink for MockInput {
     fn key_combo(&self, keys: &[String]) -> Result<(), InputError> {
         self.record(InputCall::KeyCombo(keys.to_vec()));
+        self.next_key_error.lock().take().map_or(Ok(()), Err)
+    }
+    fn press_keys(&self, keys: &[String]) -> Result<(), InputError> {
+        self.record(InputCall::PressKeys(keys.to_vec()));
         self.next_key_error.lock().take().map_or(Ok(()), Err)
     }
     fn mouse_click(&self, b: MouseButton, p: Option<Point>, n: u8) -> Result<(), InputError> {
@@ -159,6 +165,26 @@ impl InputSink for SystemInput {
         }
         held.release()
     }
+    fn press_keys(&self, keys: &[String]) -> Result<(), InputError> {
+        let mut ordered = keys.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|k| !keyboard::is_modifier(k));
+        let strokes = ordered
+            .into_iter()
+            .map(|name| Stroke::from_name(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut io = self.0.lock();
+        let mut pressed: Vec<Stroke> = Vec::with_capacity(strokes.len());
+        for key in strokes {
+            if let Err(err) = key.send(&mut io, Direction::Press) {
+                while let Some(prev) = pressed.pop() {
+                    let _ = prev.send(&mut io, Direction::Release);
+                }
+                return Err(err);
+            }
+            pressed.push(key);
+        }
+        Ok(())
+    }
     fn mouse_click(&self, b: MouseButton, p: Option<Point>, n: u8) -> Result<(), InputError> {
         let mut io = self.0.lock();
         if let Some(p) = p {
@@ -171,9 +197,11 @@ impl InputSink for SystemInput {
         Ok(())
     }
     fn release_keys(&self, keys: &[String]) -> Result<(), InputError> {
+        let mut ordered = keys.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|k| !keyboard::is_modifier(k));
         let mut io = self.0.lock();
         let mut result = Ok(());
-        for name in keys.iter().rev() {
+        for name in ordered.into_iter().rev() {
             result = result
                 .and(Stroke::from_name(name).and_then(|k| k.send(&mut io, Direction::Release)))
         }

@@ -177,9 +177,9 @@ impl<K: KeyStore> ConfigStore<K> {
             let _ = self.key_store.delete_key();
         }
         Ok(if enable {
-            "Enkripsi diaktifkan"
+            "Encryption enabled"
         } else {
-            "Enkripsi dinonaktifkan"
+            "Encryption disabled"
         }
         .into())
     }
