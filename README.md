@@ -2,27 +2,31 @@
 
 **Full Rust — Native Windows Keyboard & Mouse Automation**
 
-DynateTyper repeats keyboard shortcuts and mouse clicks on independent schedules.
+DynateTyper records and replays keyboard sequences and repeats mouse clicks on a schedule.
 It runs offline as a single Windows executable built with Rust, egui, and eframe.
 No Node.js or WebView2 installation is required.
 
 ## First run
 
-1. Open DynateTyper and choose a profile. Use **+** to create one.
-2. Choose **Keyboard** and click **Mulai Capture** to record a shortcut, or choose **Mouse** to configure a click.
-3. Set the interval and limits. For a first test, use a 1,000 ms interval and set **Maks Eksekusi** to 3.
-4. Add the action and focus the intended window. Press **F6** to start enabled actions and **F7** to stop them.
+1. Open DynateTyper and pick the **Mouse** or **Keyboard** tab.
+2. On **Keyboard**, click **Start Record**, type your keys in DynateTyper or any other app, then click **Stop Record**. On **Mouse**, choose the button, click type, and cursor position.
+3. Set the interval and repeat mode. For a first test, use a 1,000 ms interval and **Repeat 3**.
+4. Focus the intended window and press **F6** to start. Press **F6** again to stop.
 
 Keyboard input goes to the focused window. A fixed-position mouse action moves the cursor to its saved point before clicking.
 
 ## Features
 
-- **Keyboard capture** records up to three modifiers and one regular key. Click modifiers on the interactive visual keyboard to toggle them. Use **Pilih Tombol Khusus (Esc)** to record Escape itself. DynateTyper warns about 20 common system shortcut conflicts.
-- **Mouse Auto Clicker** supports left, right, and middle buttons with single or double clicks. Use the current cursor position or select **Titik Tetap** for a fixed point. Click **Ambil Posisi** to open the Win32 position picker. The overlay shows the monitor and physical pixel coordinates, including negative coordinates on multi-monitor desktops. Left-click to select or right-click to cancel.
-- **Parallel runner** runs enabled actions concurrently at intervals of 10–10,000 ms. Set a duration of up to one hour, an execution count, or both. Zero means unlimited for that limit. The first limit reached stops the action. A double click counts as one execution. The runner requests a 1 ms Windows timer period and wakes waiting workers on stop. The automated stop test checks for under 100 ms with a 10-second interval.
-- **Profiles** hold up to 20 actions each. Use the checkbox beside an action to enable or disable it without deleting it. Live status shows which actions have finished.
-- **System tray** keeps automation available in the background. Click **Tray** to hide the window. Click the tray icon to restore it or right-click for Run, Stop, and Exit. Closing the window with **X** exits the application. Launching a second instance restores the existing window.
-- **Local diagnostics** use daily rolling logs in `%LOCALAPPDATA%\dynatetyper\logs\`. Click **Buka Folder Log** to open the folder. Startup cleanup retains at most three log files totaling up to 5 MB.
+- **Key sequence recorder** captures up to 500 keys per route, including single modifiers (`Shift`, `Ctrl`, `Alt`, `Win`) and combinations such as `Ctrl+A`. Windows auto-repeat is ignored while a key is held. A live indicator shows the pressed key, the last recorded key, and the total count. **+ Esc** adds Escape to the route, even during recording. **Undo** and **Clear** edit the route while idle. Pressing `Esc` or clicking **Cancel** discards the recording and restores the previous route.
+- **Route log** shows the route on one horizontally scrollable line. Fixed interval mode shows `A-A-B-B-D-D-C-C`. Recorded timing mode shows the real gaps in milliseconds, such as `A900-A1500-C`. Keys ending in a digit use brackets, such as `1(900)-2`.
+- **Timing and key hold** are set per route. **Step delay** uses either a fixed interval between keys or the recorded timing. In recorded timing mode, the interval becomes the loop delay before the first key. **Key hold** uses either a fixed duration from 0 to 60,000 ms or the recorded physical hold time. Each loop replays the full route from the first key. Stopping during a hold releases every held key.
+- **Reliable capture** listens through the global `WH_KEYBOARD_LL` hook and a window-message fallback. Duplicate events from both paths are merged. Recording continues when you switch to another window.
+- **Mouse Auto Clicker** supports left, right, and middle buttons with single or double clicks. Use the current cursor position or a fixed point. Click **Pick** to open the Win32 position picker. The overlay shows the monitor and physical pixel coordinates, including negative coordinates on multi-monitor desktops. Left-click to select, or right-click or press `Esc` to cancel.
+- **Interval and repeat** accept intervals from 10 ms up to 24 hours in hours, minutes, seconds, and milliseconds. Choose **Until stopped** or a fixed repeat count. **Settings** also offers an optional time limit. A double click counts as one execution.
+- **Rebindable hotkey** starts and stops the active tab. The default is `F6`. Click the hotkey button beside **Start** and press a new key. `Esc`, `Fn`, and modifier keys cannot be used.
+- **Profiles** are managed in **Settings**, where you can switch, create, and delete them.
+- **System tray** keeps automation available in the background. Click **Tray** to hide the window. Click the tray icon to restore it or right-click for Show, Start or Stop, and Exit. Closing the window with **X** exits the application. Launching a second instance restores the existing window.
+- **Local diagnostics** use daily rolling logs in `%LOCALAPPDATA%\dynatetyper\logs\`. Open them from **Settings** > **Security & Logs** > **Open Logs Folder**. Logs record only capture event counts, never key names. Startup cleanup retains at most three log files totaling up to 5 MB.
 
 Windows User Interface Privilege Isolation (UIPI) can block input to elevated windows such as Task Manager. DynateTyper runs without administrator privileges by default.
 
@@ -30,11 +34,10 @@ Windows User Interface Privilege Isolation (UIPI) can block input to elevated wi
 
 | Shortcut | Action |
 | --- | --- |
-| `F6` | Start all enabled actions in the active profile globally |
-| `F7` | Stop all running actions globally |
-| `Esc` | Cancel keyboard capture or the position picker |
+| `F6` (default) | Start or stop the active tab globally |
+| `Esc` | Cancel key recording, hotkey rebinding, or the position picker |
 
-F6 and F7 are reserved for global controls and cannot be recorded as actions.
+The start and stop hotkey is reserved for global control and cannot be recorded in a route.
 
 ## Configuration and recovery
 
@@ -42,7 +45,7 @@ DynateTyper saves profiles in `%APPDATA%\dynatetyper\config.toml`. AES-256-GCM e
 
 Saves replace the file atomically and retain the previous version as `config.toml.bak`. The first successful load of a v0.1.0 configuration automatically migrates it to schema v2 and preserves the original bytes in `config.toml.v1.bak`. Disabling encryption saves plaintext TOML and requests deletion of the key. Older encrypted backups may become unreadable.
 
-If loading fails, **Safe Read-Only Mode** locks changes. Retry with **Coba Baca Ulang Keychain** after restoring access. To start over, choose **Arsipkan Config Lama & Mulai Baru** and confirm. This archives the old file before creating a fresh profile. You can also close the application and leave the file untouched.
+If loading fails, **Safe Read-Only Mode** locks changes. Click **Retry** after restoring access. To start over, choose **Archive and Reset** and confirm. This archives the old file before creating a fresh profile. You can also close the application and leave the file untouched.
 
 ## Tech stack
 
