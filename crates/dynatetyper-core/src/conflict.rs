@@ -1,33 +1,31 @@
-/// Daftar system critical hotkeys
+/// System critical hotkeys that can disrupt Windows when automated.
 const CRITICAL_HOTKEYS: &[(&[&str], &str)] = &[
-    (&["Alt", "F4"], "Menutup aplikasi aktif"),
-    (&["Ctrl", "Alt", "Delete"], "Windows Security Screen"),
-    (&["Alt", "Tab"], "Switch antar window"),
-    (&["Ctrl", "Esc"], "Membuka Start Menu"),
+    (&["Alt", "F4"], "Close active window"),
+    (&["Ctrl", "Alt", "Delete"], "Windows Security screen"),
+    (&["Alt", "Tab"], "Switch windows"),
+    (&["Ctrl", "Esc"], "Open Start menu"),
     (&["Win", "L"], "Lock screen"),
     (&["Win", "D"], "Show desktop"),
-    (&["Win", "E"], "Membuka File Explorer"),
-    (&["Win", "R"], "Membuka Run dialog"),
-    (&["Ctrl", "Shift", "Esc"], "Membuka Task Manager"),
-    (&["Alt", "F8"], "Windows password entry (login screen)"),
-    (&["Ctrl", "Alt", "Tab"], "Switch window (persistent)"),
+    (&["Win", "E"], "Open File Explorer"),
+    (&["Win", "R"], "Open Run dialog"),
+    (&["Ctrl", "Shift", "Esc"], "Open Task Manager"),
+    (&["Alt", "F8"], "Windows login reveal"),
+    (&["Ctrl", "Alt", "Tab"], "Persistent window switcher"),
     (&["Win", "Tab"], "Task View"),
     (&["PrintScreen"], "Screenshot"),
-    (&["Alt", "PrintScreen"], "Screenshot window aktif"),
+    (&["Alt", "PrintScreen"], "Active window screenshot"),
     (&["Ctrl", "C"], "Copy"),
     (&["Ctrl", "V"], "Paste"),
     (&["Ctrl", "X"], "Cut"),
     (&["Ctrl", "Z"], "Undo"),
-    (&["Ctrl", "A"], "Select All"),
+    (&["Ctrl", "A"], "Select all"),
     (&["Ctrl", "S"], "Save"),
 ];
 
-/// Cek apakah key combo konflik dengan hotkey sistem.
-/// Mengembalikan pesan peringatan jika konflik, None jika aman.
+/// Checks whether a key combo conflicts with a system shortcut.
 pub struct ConflictDetector;
 impl ConflictDetector {
     pub fn check_conflict(keys: &[String]) -> Option<String> {
-        // Normalisasi: sort keys untuk perbandingan
         let mut normalized: Vec<String> = keys.iter().map(|k| k.to_ascii_lowercase()).collect();
         normalized.sort();
 
@@ -39,12 +37,18 @@ impl ConflictDetector {
             if normalized == hotkey_sorted {
                 let combo_str = keys.join("+");
                 return Some(format!(
-                    "⚠️ Peringatan: '{combo_str}' adalah hotkey sistem kritis ({description}). Mendaftarkan combo ini bisa mengganggu fungsi sistem."
+                    "System shortcut warning: {combo_str} ({description}) may affect other apps."
                 ));
             }
         }
 
         None
+    }
+
+    pub fn check_steps_conflict(steps: &[crate::KeyStep]) -> Option<String> {
+        steps
+            .iter()
+            .find_map(|step| Self::check_conflict(&step.keys))
     }
 }
 

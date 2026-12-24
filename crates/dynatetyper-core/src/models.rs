@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 2;
+pub const DEFAULT_TOGGLE_HOTKEY: &str = "F6";
 pub const MAX_ENTRIES_PER_PROFILE: usize = 20;
 pub const MAX_MODIFIERS: usize = 3;
+pub const MAX_SEQUENCE_STEPS: usize = 500;
 pub const MIN_INTERVAL_MS: u64 = 10;
-pub const MAX_INTERVAL_MS: u64 = 10_000;
+pub const MAX_INTERVAL_MS: u64 = 86_400_000;
 pub const MAX_DURATION_MS: u64 = 3_600_000;
+pub const MAX_KEY_HOLD_MS: u64 = 60_000;
 
 fn default_clicks_per_trigger() -> u8 {
     1
@@ -18,6 +21,25 @@ fn default_schema_version() -> u32 {
 }
 fn default_encrypt() -> bool {
     true
+}
+pub fn default_toggle_hotkey() -> String {
+    DEFAULT_TOGGLE_HOTKEY.to_string()
+}
+
+pub fn canonical_toggle_hotkey(key: &str) -> Option<&'static str> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("Esc")
+        || trimmed.eq_ignore_ascii_case("Fn")
+        || crate::input::keyboard::is_modifier(trimmed)
+    {
+        return None;
+    }
+    crate::input::keyboard::canonical_keys().find(|k| k.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn is_valid_toggle_hotkey(key: &str) -> bool {
+    canonical_toggle_hotkey(key).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,11 +62,85 @@ pub struct Point {
     pub y: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyboardTimingMode {
+    #[default]
+    Fixed,
+    Recorded,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyHoldMode {
+    #[default]
+    Fixed,
+    Recorded,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStep {
+    pub keys: Vec<String>,
+    /// Delay in ms after this step's key-down before the next step (used in `Recorded` timing mode).
+    #[serde(default)]
+    pub delay_after_ms: u64,
+    /// Recorded physical press-to-release duration in ms (used in `Recorded` hold mode).
+    #[serde(default)]
+    pub hold_ms: u64,
+}
+impl KeyStep {
+    pub fn new(keys: Vec<String>) -> Self {
+        Self {
+            keys,
+            delay_after_ms: 0,
+            hold_ms: 0,
+        }
+    }
+}
+
+pub fn format_step_keys(keys: &[String]) -> String {
+    if keys.len() <= 1 {
+        keys.first().cloned().unwrap_or_default()
+    } else {
+        keys.join("+")
+    }
+}
+
+pub fn format_route(steps: &[KeyStep], timing_mode: KeyboardTimingMode) -> String {
+    if steps.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (idx, step) in steps.iter().enumerate() {
+        if idx > 0 {
+            out.push('-');
+        }
+        let label = format_step_keys(&step.keys);
+        out.push_str(&label);
+        if timing_mode == KeyboardTimingMode::Recorded && idx + 1 < steps.len() {
+            let delay = step.delay_after_ms;
+            if label.ends_with(|c: char| c.is_ascii_digit()) {
+                out.push_str(&format!("({delay})"));
+            } else {
+                out.push_str(&delay.to_string());
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Keyboard {
+        #[serde(default)]
         keys: Vec<String>,
+        #[serde(default)]
+        steps: Vec<KeyStep>,
+        #[serde(default)]
+        timing_mode: KeyboardTimingMode,
+        #[serde(default)]
+        hold_mode: KeyHoldMode,
+        #[serde(default)]
+        hold_ms: u64,
     },
     Mouse {
         button: MouseButton,
@@ -56,6 +152,45 @@ pub enum Action {
         #[serde(default)]
         y: i32,
     },
+}
+
+impl Action {
+    pub fn keyboard_single(keys: Vec<String>) -> Self {
+        let steps = if keys.is_empty() {
+            Vec::new()
+        } else {
+            vec![KeyStep::new(keys.clone())]
+        };
+        Self::Keyboard {
+            keys,
+            steps,
+            timing_mode: KeyboardTimingMode::Fixed,
+            hold_mode: KeyHoldMode::Fixed,
+            hold_ms: 0,
+        }
+    }
+
+    pub fn keyboard_steps(&self) -> Vec<KeyStep> {
+        match self {
+            Self::Keyboard { keys, steps, .. } => {
+                if !steps.is_empty() {
+                    steps.clone()
+                } else if !keys.is_empty() {
+                    vec![KeyStep::new(keys.clone())]
+                } else {
+                    Vec::new()
+                }
+            }
+            Self::Mouse { .. } => Vec::new(),
+        }
+    }
+
+    pub fn keyboard_is_empty(&self) -> bool {
+        match self {
+            Self::Keyboard { keys, steps, .. } => steps.is_empty() && keys.is_empty(),
+            Self::Mouse { .. } => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +219,8 @@ pub struct AppConfig {
     pub active_profile: String,
     #[serde(default = "default_encrypt")]
     pub encrypt_config: bool,
+    #[serde(default = "default_toggle_hotkey")]
+    pub toggle_hotkey: String,
     pub profiles: Vec<Profile>,
 }
 
@@ -126,7 +263,13 @@ pub fn parse_config_toml(raw: &str) -> Result<(AppConfig, bool), ConfigParseErro
             .ok_or_else(|| InvalidToml("schema_version harus u32".into()))?,
     };
     match version {
-        SCHEMA_VERSION => Ok((toml::from_str(raw).map_err(invalid)?, false)),
+        SCHEMA_VERSION => {
+            let mut cfg: AppConfig = toml::from_str(raw).map_err(invalid)?;
+            cfg.toggle_hotkey = canonical_toggle_hotkey(&cfg.toggle_hotkey)
+                .unwrap_or(DEFAULT_TOGGLE_HOTKEY)
+                .to_string();
+            Ok((cfg, false))
+        }
         1 => {
             let legacy: LegacyConfig = toml::from_str(raw).map_err(invalid)?;
             let profiles = legacy
@@ -143,7 +286,13 @@ pub fn parse_config_toml(raw: &str) -> Result<(AppConfig, bool), ConfigParseErro
                             interval_ms: e.interval_ms,
                             duration_ms: e.duration_ms,
                             max_executions: 0,
-                            action: Action::Keyboard { keys: e.keys },
+                            action: Action::Keyboard {
+                                keys: e.keys,
+                                steps: Vec::new(),
+                                timing_mode: KeyboardTimingMode::Fixed,
+                                hold_mode: KeyHoldMode::Fixed,
+                                hold_ms: 0,
+                            },
                         })
                         .collect(),
                 })
@@ -153,6 +302,7 @@ pub fn parse_config_toml(raw: &str) -> Result<(AppConfig, bool), ConfigParseErro
                     schema_version: SCHEMA_VERSION,
                     active_profile: legacy.active_profile,
                     encrypt_config: legacy.encrypt_config,
+                    toggle_hotkey: default_toggle_hotkey(),
                     profiles,
                 },
                 true,
@@ -167,6 +317,7 @@ impl Default for AppConfig {
             schema_version: SCHEMA_VERSION,
             active_profile: "Default".to_string(),
             encrypt_config: true,
+            toggle_hotkey: default_toggle_hotkey(),
             profiles: vec![Profile {
                 name: "Default".to_string(),
                 entries: Vec::new(),

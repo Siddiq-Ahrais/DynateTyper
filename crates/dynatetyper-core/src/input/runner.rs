@@ -72,7 +72,7 @@ impl Runner {
     pub fn start(&self, entries: &[Entry]) -> Result<RunnerHandle, String> {
         let entries: Vec<_> = entries.iter().filter(|e| e.enabled).collect();
         if entries.is_empty() {
-            let msg = "Tidak ada entry aktif untuk dijalankan".to_string();
+            let msg = "No active action to run".to_string();
             self.events.emit(CoreEvent::Warning(msg.clone()));
             return Err(msg);
         }
@@ -113,11 +113,6 @@ impl Runner {
                 if let Err(e) = result
                     .unwrap_or_else(|_| Err(InputError::SimulationFailed("Input panic".into())))
                 {
-                    if let Action::Keyboard { keys } = &entry.action {
-                        if !matches!(e, InputError::UnsupportedKey(_)) {
-                            let _ = input.release_keys(keys);
-                        }
-                    }
                     events.emit(CoreEvent::Warning(e.to_string()));
                 }
                 events.emit(CoreEvent::EntryFinished(entry.id));
@@ -146,39 +141,136 @@ impl Runner {
     }
 }
 
+struct ReleaseGuard<'a> {
+    input: &'a dyn InputSink,
+    keys: &'a [String],
+    armed: bool,
+}
+impl Drop for ReleaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.input.release_keys(self.keys);
+        }
+    }
+}
+
+fn wait_until_or_stop(stop: &Stop, deadline: Instant, end: Option<Instant>) -> bool {
+    let target = end.map_or(deadline, |end| end.min(deadline));
+    let mut stopped = stop.0.lock();
+    while !*stopped && Instant::now() < target {
+        stop.1.wait_until(&mut stopped, target);
+    }
+    *stopped || end.is_some_and(|end| Instant::now() >= end)
+}
+
+fn execute_keyboard_step(
+    input: &dyn InputSink,
+    keys: &[String],
+    hold_ms: u64,
+    stop: &Stop,
+    end: Option<Instant>,
+) -> Result<bool, super::InputError> {
+    if hold_ms == 0 {
+        if let Err(err) = input.key_combo(keys) {
+            if !matches!(err, InputError::UnsupportedKey(_)) {
+                let _ = input.release_keys(keys);
+            }
+            return Err(err);
+        }
+        return Ok(false);
+    }
+    input.press_keys(keys)?;
+    let mut guard = ReleaseGuard {
+        input,
+        keys,
+        armed: true,
+    };
+    let interrupted =
+        wait_until_or_stop(stop, Instant::now() + Duration::from_millis(hold_ms), end);
+    guard.armed = false;
+    input.release_keys(keys)?;
+    Ok(interrupted)
+}
+
 fn run(e: &Entry, input: &dyn InputSink, stop: &Stop) -> Result<(), super::InputError> {
-    let mut tick = Instant::now();
     let interval = Duration::from_millis(e.interval_ms);
-    let end = (e.duration_ms > 0).then(|| tick + Duration::from_millis(e.duration_ms));
-    let mut count = 0;
-    loop {
-        let mut stopped = stop.0.lock();
-        let deadline = end.map_or(tick, |end| end.min(tick));
-        while !*stopped && Instant::now() < deadline {
-            stop.1.wait_until(&mut stopped, deadline);
-        }
-        if *stopped || end.is_some_and(|end| Instant::now() >= end) {
-            break;
-        }
-        drop(stopped);
-        match &e.action {
-            Action::Keyboard { keys } => input.key_combo(keys)?,
-            Action::Mouse {
-                button,
-                position_mode,
-                x,
-                y,
-                clicks_per_trigger,
-            } => {
+    let started = Instant::now();
+    let end = (e.duration_ms > 0).then(|| started + Duration::from_millis(e.duration_ms));
+    match &e.action {
+        Action::Mouse {
+            button,
+            position_mode,
+            x,
+            y,
+            clicks_per_trigger,
+        } => {
+            let mut tick = started;
+            let mut count = 0u64;
+            loop {
+                if wait_until_or_stop(stop, tick, end) {
+                    break;
+                }
                 let p = (*position_mode == PositionMode::Fixed).then_some(Point { x: *x, y: *y });
-                input.mouse_click(*button, p, *clicks_per_trigger)?
+                input.mouse_click(*button, p, *clicks_per_trigger)?;
+                count += 1;
+                if e.max_executions != 0 && count >= e.max_executions {
+                    break;
+                }
+                tick += interval;
             }
         }
-        count += 1;
-        if e.max_executions != 0 && count >= e.max_executions {
-            break;
+        Action::Keyboard {
+            timing_mode,
+            hold_mode,
+            hold_ms: fixed_hold_ms,
+            ..
+        } => {
+            let steps = e.action.keyboard_steps();
+            if steps.is_empty() {
+                return Ok(());
+            }
+            let mut next_tick = started;
+            let mut cycles = 0u64;
+            'cycles: loop {
+                for (idx, step) in steps.iter().enumerate() {
+                    if wait_until_or_stop(stop, next_tick, end) {
+                        break 'cycles;
+                    }
+                    let step_started = Instant::now();
+                    let hold_ms = match hold_mode {
+                        KeyHoldMode::Fixed => *fixed_hold_ms,
+                        KeyHoldMode::Recorded => step.hold_ms,
+                    };
+                    if execute_keyboard_step(input, &step.keys, hold_ms, stop, end)? {
+                        break 'cycles;
+                    }
+                    if idx + 1 < steps.len() {
+                        next_tick = match timing_mode {
+                            KeyboardTimingMode::Fixed => {
+                                if hold_ms == 0 {
+                                    step_started + interval
+                                } else {
+                                    Instant::now() + interval
+                                }
+                            }
+                            KeyboardTimingMode::Recorded => {
+                                step_started + Duration::from_millis(step.delay_after_ms)
+                            }
+                        };
+                    } else {
+                        cycles += 1;
+                        if e.max_executions != 0 && cycles >= e.max_executions {
+                            break 'cycles;
+                        }
+                        next_tick = if hold_ms == 0 && steps.len() == 1 {
+                            next_tick + interval
+                        } else {
+                            Instant::now() + interval
+                        };
+                    }
+                }
+            }
         }
-        tick += interval;
     }
     Ok(())
 }

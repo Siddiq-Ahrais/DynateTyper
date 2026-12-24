@@ -6,7 +6,18 @@ pub enum CoreEvent {
     KeyPressed(String),
     KeyReleased(String),
     ComboCaptured(Vec<String>),
+    StepRecorded {
+        step_index: usize,
+        keys: Vec<String>,
+        prev_delay_ms: Option<u64>,
+    },
+    StepHoldUpdated {
+        step_index: usize,
+        hold_ms: u64,
+    },
     CaptureCancelled,
+    HotkeyCaptured(String),
+    HotkeyRebindCancelled,
     ShortcutRun,
     ShortcutStop,
     RunStarted,
